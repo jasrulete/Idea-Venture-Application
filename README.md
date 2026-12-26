@@ -1,171 +1,85 @@
-# Pulse — Take-Home Assessment
+# Pulse: fixing and securing a broken WebRTC app
 
-Welcome, and thanks for taking the time. **Pulse** is a working (mostly!) Next.js
-app: a living globe of anonymous strangers — every online user is a dot on a world
-map; tap one to connect for text chat or a video call. No accounts, no history,
-nothing stored. Coordination and WebRTC signaling run through the server
-(Postgres + HTTP polling); chat and video are peer-to-peer over WebRTC.
+A take-home assessment. I was handed **Pulse**, a Next.js app that puts every
+online user on a world map as an anonymous dot you can tap to start a text chat
+or a video call, and it didn't work. Over four phases I made it run, redesigned
+it, audited and hardened its API, and added features.
 
-You'll work through **four phases**. They're designed to be realistic, not trick
-questions. We care as much about *how you think* as about what you ship — so a
-short write-up is required (see **Deliverables**).
+**🔗 Live: [idea-venture-application.vercel.app](https://idea-venture-application.vercel.app)**.
+To try it you need two participants: open it in a normal window and an incognito
+window, give each a different mock location in DevTools → Sensors, then tap the
+other dot.
 
-> **Using AI is allowed.** Use whatever tools you'd use on the job. The phases are
-> built so that judgment, debugging, and product taste matter more than raw code
-> generation. Please make the decisions yours and be ready to explain them.
+The full write-up, phase by phase, is in **[NOTES.md](NOTES.md)**. The original
+brief is in [docs/ASSIGNMENT.md](docs/ASSIGNMENT.md).
 
----
+## What I did
 
-## See it live
+### 1. Made it run: 4 bugs, each traced to its root cause
 
-A working version is deployed at **https://pulse-silk-eta.vercel.app/**.
+| Symptom | Root cause | Fix |
+|---|---|---|
+| Dots stayed on the map long after people left | The poll heartbeat ran `updateMany({ where: {} })`, refreshing **every** user's `lastSeen` | Scope the heartbeat to the caller's own row |
+| Chat only appeared for the sender | The sender sent `{ t: "msg" }`, the receiver only handled `{ t: "chat" }` | Use one message type on both sides |
+| Users stuck "busy" after a call | `busy` was cleared on decline but not on end | Clear it on end too |
+| Video often connected with no remote stream | ICE candidates were flushed before `setRemoteDescription` | Set the remote description first, then flush |
 
-Because Pulse connects two strangers, you need **two participants** to try it: open
-the link in **two separate browser windows** (e.g. a normal window + an
-incognito/private window, or two different browsers). In each window's DevTools →
-**Sensors**, set a different mock geolocation so the two dots land apart, then tap
-one dot to connect, accept, chat, and start video.
+### 2. Audited the API: 7 security issues, 2 critical
 
----
+Every endpoint trusted whatever session ID the client sent.
+
+| Severity | Issue |
+|---|---|
+| Critical | **Session impersonation**: knowing someone's session UUID let you read their inbox, send signals as them, or knock them offline |
+| Critical | **Mailbox drain**: an unauthenticated poll could read and delete another user's signaling queue |
+| High | Unauthenticated leave: anyone could force a user offline |
+| High | Spoofed `fromId` on signals, enabling connection spam and busy-state manipulation |
+| Medium | No rate limits on any route |
+| Medium | Unbounded signal payloads |
+| Low | No baseline security headers |
+
+**Fixes shipped:** a server-issued secret on join that every protected route checks;
+create-only joins with UUID validation; ownership, type, size and peer-state checks
+on signals; per-IP rate limits returning `429` with `Retry-After`; and baseline
+security headers. My own security changes introduced one regression (a user's busy
+flag cleared mid-call); I caught it in the next phase's audit and fixed it.
+
+### 3. Redesigned it and made it work on phones
+
+A new visual design, an entry screen, a map HUD, connection toasts, and chat and
+video panels; `100dvh` layouts, a bottom-sheet chat, safe-area padding and a
+keyboard that no longer resizes the page on mobile.
+
+### 4. Added features
+
+Map recenter, a nearby-people list sorted by distance, mute / camera-off /
+camera-flip during calls, and an optional nickname that is shared peer-to-peer
+and never touches the server.
+
+### Not solved (and why)
+
+- **No TURN server**, so a minority of strict networks can't connect video.
+- **Rate limits are per serverless instance** (in memory), so they are best-effort
+  on Vercel; a shared store like Redis would fix that.
+- Peer IDs stay visible on the map, because tap-to-connect needs them.
 
 ## How it works
 
-- **Coordination only** runs on the server: live presence and the WebRTC signaling
-  handshake, stored transiently in **Postgres** (via Prisma) and delivered by short
-  **HTTP polling** (no WebSockets — they don't work on Vercel serverless).
-- **Chat and video are peer-to-peer** over **WebRTC** (data channel + media). They
-  never touch the server, so messages and video are never seen or stored.
-- The map is **Mapbox GL JS**. Each dot is placed 1–3 km from the user's real
-  location, randomized fresh every session.
+- **The server only coordinates.** Presence and the WebRTC signaling handshake are
+  stored briefly in PostgreSQL (via Prisma) and delivered by HTTP polling, since
+  WebSockets don't run on Vercel serverless.
+- **Chat and video are peer-to-peer** over WebRTC data channels and media, so
+  messages and video never pass through or get stored on the server.
+- **The map is Mapbox GL JS.** Each dot is placed 1–3 km from the user's real
+  location, randomised every session.
 
----
+**Stack:** Next.js 16, React 19, TypeScript, Prisma 7, PostgreSQL, WebRTC, Mapbox GL JS, Tailwind CSS.
 
-## Getting started
+## Run it locally
 
-> ### ⚠️ Repository setup — please read this first
-> **Clone this repository — do _NOT_ fork it.** Then create a brand-new **public**
-> GitHub repository of your own and push your clone there. **Commit as you go** —
-> we review your **git history and commit practice**, so use meaningful,
-> incremental commits with clear messages (not one giant final commit). Your final
-> deliverables are **your public repo URL** and a **live Vercel URL** — see
-> **Deliverables** below.
-
-### Local setup
-
-1. Install deps:
-   ```bash
-   npm install
-   ```
-2. Copy `.env.example` to `.env` and fill in your own credentials:
-   - A free Postgres database — [Neon](https://neon.tech) or Vercel Postgres.
-   - A free [Mapbox token](https://account.mapbox.com/access-tokens/).
-3. Create the tables:
-   ```bash
-   npx prisma db push
-   ```
-4. Run it:
-   ```bash
-   npm run dev
-   ```
-   Open http://localhost:3000.
-
-### Testing with two users
-
-WebRTC needs two participants. Open the app in two browser profiles (e.g. a normal
-window + an incognito window). In each tab's DevTools → **Sensors**, set a
-different mock geolocation so the dots land apart, then connect.
-
-> Connections use **STUN only** (no TURN), so a minority of strict/corporate
-> networks won't establish a media connection — that's a known limitation, not
-> something you need to solve.
-
-> There is a note in `AGENTS.md` about this codebase. Please read it.
-
----
-
-## The phases
-
-(See the email for time expectations.)
-
-### Phase 1 — Make it run
-The app does not currently work end-to-end. There are several bugs in here — find
-and fix each one until two users can reliably see each other on the map, connect,
-chat, and start a video call.
-
-As **one example** of the kind of thing you'll run into:
-
-> "I tested with a friend. After we both closed the app, our dots stayed on the
-> map for ages — it kept looking like people were online when nobody was."
-
-That's one bug. **There are more** — this is just an example to show the flavor.
-Track down and fix each issue you find.
-
-### Phase 2 — Make it good
-This phase is all about **UI/UX**. Make Pulse genuinely *beautiful* — something
-you'd be proud to show off and that people would actually want to use. There's no
-mockup and no rules: restyle anything, add motion and polish, rethink the layout,
-tighten the flow, sweat the details. **Use your creativity and make this app
-gorgeous.** We're looking at your sense of design, taste, and product feel — go
-make it stunning.
-
-### Phase 3 — Make it secure
-Review the API before shipping. Identify the issues you'd want fixed before this
-went live, prioritize them, and address what you can.
-
-### Phase 4 — Make it better
-Build something **new** that makes Pulse feel more **alive** and/or **safe** — and
-that genuinely impresses us. Add a unique feature or capability of your own design:
-something creative and original that makes the app stand out and that you'd want a
-reviewer to remember. There's no spec and no right answer — the idea is entirely
-yours. Surprise us, ship it working, and explain your thinking in your notes.
-
----
-
-## A note on sequencing
-
-Phases **2 and 4** can be attempted at any time. Phase **3** (security review)
-assumes a running app, so it's most natural after Phase 1.
-
----
-
-## Deliverables
-
-1. **A public GitHub repository.** **Clone** this project (do **not** fork it) and
-   push it to a brand-new public repo of your own. Commit as you go — we review
-   your **git history and commit practice**, so meaningful, incremental commits
-   with clear messages matter.
-2. **A live Vercel deployment.** Deploy your finished app and include the URL so we
-   can test it end-to-end. Set the same env vars from `.env.example` in the Vercel
-   project settings, and run the Prisma schema against your database.
-3. **A `NOTES.md`** at the repo root with a short section per phase:
-   - **Phase 1:** what was broken, how you found it, how you fixed it.
-   - **Phase 2:** what you changed and the thinking behind it.
-   - **Phase 3:** the issues you found, how you'd rank them, and what you fixed.
-   - **Phase 4:** what you built, why, and what you'd do next with more time.
-
-Submit the **repo URL** and the **Vercel URL**. Keep `NOTES.md` concise — bullet
-points are fine. We read it closely.
-
----
-
-## Ground rules
-
-- Use any libraries, tools, or AI assistance you like.
-- Don't worry about pixel-perfect polish or 100% completeness — we're looking at
-  judgment, problem-solving, and how you make trade-offs.
-- If something is ambiguous, make a reasonable call and note your assumption.
-- Do optimization you want, its your decision to make.
-
-Good luck — have fun with it.
-
----
-
-## How it's scored
-
-| Phase | Weight |
-|-------|--------|
-| Phase 1 — Make it run | 15% |
-| Phase 2 — Make it good | 30% |
-| Phase 3 — Make it secure | 20% |
-| Phase 4 — Make it better | 30% |
-| Engineering practice & delivery | 5% |
+1. `npm install`
+2. Copy `.env.example` to `.env` and add a Postgres URL (Neon or Vercel Postgres
+   work on their free tiers) and a free [Mapbox token](https://account.mapbox.com/access-tokens/).
+3. `npx prisma db push`
+4. `npm run dev`, then open http://localhost:4000 in two browser profiles with
+   different mock locations (DevTools → Sensors).
