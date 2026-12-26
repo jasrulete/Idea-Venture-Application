@@ -10,6 +10,8 @@ To try it you need two participants: open it in a normal window and an incognito
 window, give each a different mock location in DevTools → Sensors, then tap the
 other dot.
 
+![Pulse: a dark world map with two anonymous dots over the Philippines and an open peer-to-peer text chat between them](docs/screenshots/map-and-chat.webp)
+
 The full write-up, phase by phase, is in **[NOTES.md](NOTES.md)**. The original
 brief is in [docs/ASSIGNMENT.md](docs/ASSIGNMENT.md).
 
